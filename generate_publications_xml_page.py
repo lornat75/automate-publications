@@ -732,6 +732,23 @@ def ensure_doi_links(records: List[Dict]) -> None:
         rec['extra_links'] = links
 
 
+def ensure_preprint_links_for_arxiv_doi(records: List[Dict]) -> None:
+    """If a record has an arXiv DOI (10.48550/arXiv.*), add a [preprint] link without requiring --lookup."""
+    for rec in records:
+        doi = (rec.get('doi') or '').strip()
+        if not doi:
+            continue
+        aid = arxiv_id_from_doi(doi)
+        if not aid:
+            continue
+        arxiv_url = f"https://arxiv.org/abs/{aid}"
+        links = rec.get('extra_links') or []
+        # avoid duplicate label+url
+        if not any(lbl.lower() == 'preprint' and url == arxiv_url for lbl, url in links):
+            links.append(('preprint', arxiv_url))
+        rec['extra_links'] = links
+
+
 # -------------------- Local PDF Linking Support --------------------
 
 NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
@@ -1257,6 +1274,8 @@ def main():
     # Always attach DOI links (after possible augmentation) so they appear before rendering
     # Add DOI links after augmentation; respect skip_set if any
     ensure_doi_links(recs)
+    # If an arXiv DOI was detected locally (e.g., from notes), add [preprint] without requiring --lookup
+    ensure_preprint_links_for_arxiv_doi(recs)
     # Add local PDF links if requested
     if args.pdf_dir:
         add_local_pdf_links(recs, args.pdf_dir, verbose=args.verbose)
