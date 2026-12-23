@@ -69,7 +69,11 @@ python3 generate_publications_xml_page.py input.xml \
 
 Behavior:
 - If an existing `.bib` file is identical, it is left untouched (`[bib-skip]`); otherwise it is overwritten (`[bib-update]`).
-- The HTML includes a `[bibtex]` link for each exported entry.
+- Entries that would share a name (same year, first-author surname and title key) get a `-b`, `-c`, … suffix on both the filename and the citation key, so each entry gets its own file.
+
+## Inline BibTeX (copy & paste)
+
+Every entry gets a `[cite]` link, whether or not you pass `--bib-dir`. Clicking it opens a box under the reference showing the BibTeX entry and copies it to the clipboard. The box also has a **Copy** button, and a second click on `[cite]` closes it. The entries are embedded in the page as a JSON block, and a short inline script (plain JavaScript, no server needed, so it works on GitHub Pages) handles the box. If JavaScript is disabled, the link opens the `.bib` file from `--bib-dir` instead.
 
 ## Skip DOI/arXiv lookups for specific entries
 
@@ -109,7 +113,7 @@ The generated HTML includes the site’s container and top navigation markup (do
 - `--cache PATH`, `--clean-cache`
 - `--limit N`, `--delay SECONDS`, `--mailto EMAIL`, `--verbose`
 - `--pdf-dir DIR`: Auto-link local PDFs
-- `--bib-dir DIR`: Export per-record `.bib` files and add `[bibtex]` links
+- `--bib-dir DIR`: Also export per-record `.bib` files (used as the no-JavaScript fallback of `[cite]`)
 - `--skip-list PATH|DIR`: Skip lookups for listed references (keeps entries; does not hide XML DOIs)
 
 ## Troubleshooting

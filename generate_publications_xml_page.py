@@ -838,7 +838,7 @@ def _format_bibtex_entry(rec: Dict) -> str:
     # Create a conservative BibTeX @article/@inproceedings entry depending on type
     ctype = classify(rec)
     bibtype = 'article' if ctype == 'journal' else 'inproceedings' if ctype == 'conference' else 'misc'
-    key = _bibtex_key_for(rec)
+    key = rec.get('bib_key') or _bibtex_key_for(rec)
     authors = rec.get('authors') or []
     # Convert authors from 'Surname, I.' back to 'Surname, I.' which is acceptable in BibTeX
     author_field = ' and '.join(authors)
@@ -873,6 +873,24 @@ def _format_bibtex_entry(rec: Dict) -> str:
     return '\n'.join(bib_lines) + '\n'
 
 
+def assign_bibtex(records: List[Dict]) -> None:
+    """Attach a unique citation key and the formatted BibTeX text to every record.
+
+    Records whose key would collide (same year, first-author surname and title key)
+    get a '-b', '-c', ... suffix in order of appearance; the same suffix is used for
+    the exported .bib filename so that each entry links to its own file.
+    """
+    seen: Dict[str, int] = {}
+    for rec in records:
+        base = _bibtex_key_for(rec)
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        suffix = f"-{chr(ord('a') + n)}" if 0 < n < 26 else (f"-{n + 1}" if n else '')
+        rec['bib_suffix'] = suffix
+        rec['bib_key'] = base + suffix
+        rec['bibtex'] = _format_bibtex_entry(rec)
+
+
 def export_bib_files(records: List[Dict], bib_dir: str, *, verbose: bool=False) -> None:
     """Export one .bib file per record using the same naming convention as PDFs.
 
@@ -893,11 +911,11 @@ def export_bib_files(records: List[Dict], bib_dir: str, *, verbose: bool=False) 
         fname = expected_pdf_name(rec)
         if not fname:
             # fallback to bibtex key
-            fname = f"{_bibtex_key_for(rec)}.bib"
+            fname = f"{rec.get('bib_key') or _bibtex_key_for(rec)}.bib"
         else:
-            fname = re.sub(r"\.pdf$", ".bib", fname, flags=re.I)
+            fname = re.sub(r"\.pdf$", f"{rec.get('bib_suffix', '')}.bib", fname, flags=re.I)
         out_path = p / fname
-        content = _format_bibtex_entry(rec)
+        content = rec.get('bibtex') or _format_bibtex_entry(rec)
         try:
             rel = f"{rel_prefix}/{fname}" if rel_prefix else fname
             # If file exists and content is identical, skip writing to preserve mtime
@@ -909,11 +927,7 @@ def export_bib_files(records: List[Dict], bib_dir: str, *, verbose: bool=False) 
                 if existing == content:
                     if verbose:
                         print(f"[bib-skip] {out_path}")
-                    # ensure link is present
-                    links = rec.get('extra_links') or []
-                    if not any(lbl.lower() == 'bibtex' and url == rel for lbl, url in links):
-                        links.append(('bibtex', rel))
-                    rec['extra_links'] = links
+                    rec['bib_url'] = rel
                     continue
                 else:
                     out_path.write_text(content, encoding='utf-8')
@@ -923,11 +937,8 @@ def export_bib_files(records: List[Dict], bib_dir: str, *, verbose: bool=False) 
                 out_path.write_text(content, encoding='utf-8')
                 if verbose:
                     print(f"[bib-write] {out_path}")
-            # Add a relative bib link to the record's extra_links for HTML rendering
-            links = rec.get('extra_links') or []
-            if not any(lbl.lower() == 'bibtex' and url == rel for lbl, url in links):
-                links.append(('bibtex', rel))
-            rec['extra_links'] = links
+            # Remember the relative file path: the [cite] link falls back to it without JavaScript
+            rec['bib_url'] = rel
         except Exception:
             if verbose:
                 print(f"[bib-fail] {out_path}")
@@ -1010,14 +1021,23 @@ def format_entry(rec: Dict) -> str:
     doi_val = (rec.get('doi') or '').strip()
     if doi_val and not any(lbl.lower() == 'doi' for lbl, _ in extra):
         extra.append(('doi', f'https://doi.org/{doi_val}'))
-    if extra:
-        parts_a = []
-        for label, url in extra:
-            parts_a.append(
-                f"<a href=\"{html.escape(url, quote=True)}\" target=\"_blank\" rel=\"noopener noreferrer\">[{html.escape(label)}]</a>"
-            )
-        if parts_a:
-            link_tags = " " + " ".join(parts_a)
+    parts_a = []
+    for label, url in extra:
+        parts_a.append(
+            f"<a href=\"{html.escape(url, quote=True)}\" target=\"_blank\" rel=\"noopener noreferrer\">[{html.escape(label)}]</a>"
+        )
+    # [cite] opens an inline box with a copy button (see BIBTEX_SCRIPT); without
+    # JavaScript it falls back to the exported .bib file when there is one.
+    bib_key = rec.get('bib_key')
+    if bib_key and rec.get('bibtex'):
+        bib_url = rec.get('bib_url')
+        fallback = (f"href=\"{html.escape(bib_url, quote=True)}\" target=\"_blank\" rel=\"noopener noreferrer\""
+                    if bib_url else "href=\"#\"")
+        parts_a.append(
+            f"<a {fallback} class=\"bibtex-link\" data-bib=\"{html.escape(bib_key, quote=True)}\">[cite]</a>"
+        )
+    if parts_a:
+        link_tags = " " + " ".join(parts_a)
 
     if ctype == "conference":
         venue = journal or rec.get("secondary") or ""
@@ -1095,6 +1115,78 @@ def format_entry(rec: Dict) -> str:
     return f"<li> {cleanup_punctuation(line)}{link_tags} </li>"
 
 
+BIBTEX_STYLE = """<style type="text/css">
+.bibtex-box {clear: both; margin: 6px 0 2px; padding: 6px 8px; border: 1px solid #ddd; background: #fff;}
+.bibtex-box pre {margin: 0 0 6px; font-family: Consolas, Menlo, monospace; font-size: 11px; line-height: 1.35; white-space: pre-wrap; word-wrap: break-word;}
+.bibtex-box button {font-size: 11px; padding: 2px 10px; cursor: pointer;}
+.bibtex-box .bibtex-status {margin-left: 8px; font-size: 11px; color: #4a7f3a;}
+</style>"""
+
+# Vanilla JS: clicking [cite] toggles a box with the entry text and a Copy button.
+BIBTEX_SCRIPT = """<script type="text/javascript">
+//<![CDATA[
+(function () {
+  var data = document.getElementById('bibtex-data');
+  if (!data) return;
+  var bib = JSON.parse(data.textContent || data.innerHTML);
+
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function copy(text, status) {
+    function done(ok) {
+      status.textContent = ok ? 'Copied!' : 'Press Ctrl+C to copy';
+      setTimeout(function () { status.textContent = ''; }, 2000);
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done(true); },
+                                               function () { done(fallbackCopy(text)); });
+    } else {
+      done(fallbackCopy(text));
+    }
+  }
+
+  document.addEventListener('click', function (ev) {
+    var link = ev.target.closest ? ev.target.closest('a.bibtex-link') : null;
+    if (!link) return;
+    var text = bib[link.getAttribute('data-bib')];
+    if (!text) return;  // let the link open the .bib file instead
+    ev.preventDefault();
+    var li = link.parentNode;
+    var box = li.querySelector('.bibtex-box');
+    if (box) { box.parentNode.removeChild(box); return; }
+    box = document.createElement('div');
+    box.className = 'bibtex-box';
+    var pre = document.createElement('pre');
+    pre.textContent = text;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Copy';
+    var status = document.createElement('span');
+    status.className = 'bibtex-status';
+    btn.addEventListener('click', function () { copy(text, status); });
+    box.appendChild(pre);
+    box.appendChild(btn);
+    box.appendChild(status);
+    li.appendChild(box);
+    copy(text, status);
+  });
+})();
+//]]>
+</script>"""
+
+
 def build_html(records: List[Dict], *, title: str) -> str:
     by_year: Dict[str, List[Dict]] = {}
     for r in records:
@@ -1106,6 +1198,7 @@ def build_html(records: List[Dict], *, title: str) -> str:
     years = sorted(by_year.keys(), reverse=True)
 
     # Emit site layout identical to existing pages (container + top nav)
+    bib_data: Dict[str, str] = {}
     lines = [
         '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">',
         '<html xmlns="http://www.w3.org/1999/xhtml"><head>',
@@ -1113,6 +1206,7 @@ def build_html(records: List[Dict], *, title: str) -> str:
         '<link rel="stylesheet" type="text/css" href="style.css" />',
         f"<title>{html.escape(title)}</title>",
         '<script type="text/javascript" src="js/jquery.js"></script>',
+        BIBTEX_STYLE,
         '',
         '</head>',
         '',
@@ -1140,10 +1234,17 @@ def build_html(records: List[Dict], *, title: str) -> str:
             rendered = format_entry(rec)
             if rendered:
                 lines.append(rendered)
+                if rec.get('bib_key') and rec.get('bibtex'):
+                    bib_data[rec['bib_key']] = rec['bibtex']
         lines.append("</ul>")
     # close left-publications and container, then body/html
     lines.append("</div>")
     lines.append("</div>")
+    if bib_data:
+        # BibTeX entries keyed by citation key; '</' is escaped so the JSON cannot close the script tag
+        payload = json.dumps(bib_data, ensure_ascii=False, indent=0).replace('</', '<\\/')
+        lines.append(f'<script type="application/json" id="bibtex-data">{payload}</script>')
+        lines.append(BIBTEX_SCRIPT)
     lines.append("</body></html>")
     return "\n".join(lines) + "\n"
 
@@ -1279,6 +1380,8 @@ def main():
     # Add local PDF links if requested
     if args.pdf_dir:
         add_local_pdf_links(recs, args.pdf_dir, verbose=args.verbose)
+    # BibTeX is always embedded in the page (copyable inline); .bib files are optional
+    assign_bibtex(recs)
     # Export per-record .bib files if requested
     if args.bib_dir:
         export_bib_files(recs, args.bib_dir, verbose=args.verbose)
